@@ -81,9 +81,9 @@ class IslandView(context: Context) : FrameLayout(context) {
         fun onNext()
         /** User dragged the media progress bar: fraction 0..1 of the track. */
         fun onSeek(fraction: Float)
-        /** Where the settled island is (window coordinates), or null when it shouldn't take touches. */
         /** The small companion bubble was tapped: open that event's card. */
         fun onSecondaryTap()
+        /** Where the settled island is (window coordinates), or null when it shouldn't take touches. */
         fun onTouchArea(area: Rect?)
     }
 
@@ -167,7 +167,8 @@ class IslandView(context: Context) : FrameLayout(context) {
     private val secondaryRect = RectF()
     private val secondaryIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     private val secondaryBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF3B30.toInt(); style = Paint.Style.FILL }
-    private val secondaryAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = green; style = Paint.Style.FILL }
+    private val bubbleBarRect = RectF()
+    private val bubbleHaloRect = RectF()
     private var secondaryPhase = 0f
     private var secondaryAnim: ValueAnimator? = null
     /** 0 → hidden, 1 → fully on screen. Drives the bubble's entry/exit animation. */
@@ -182,7 +183,8 @@ class IslandView(context: Context) : FrameLayout(context) {
             interpolator = if (enter) OvershootInterpolator(1.8f) else AccelerateInterpolator(1.6f)
             addUpdateListener {
                 secondaryPresence = it.animatedValue as Float
-                bubbleView.invalidate(); glowView.invalidate(); pillView.invalidate()
+                // the pill itself doesn't change; only the bubble and its halo do
+                bubbleView.invalidate(); glowView.invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
@@ -216,7 +218,8 @@ class IslandView(context: Context) : FrameLayout(context) {
                     duration = 900
                     repeatCount = ValueAnimator.INFINITE
                     interpolator = LinearInterpolator()
-                    addUpdateListener { secondaryPhase = it.animatedValue as Float; pillView.invalidate(); glowView.invalidate(); bubbleView.invalidate() }
+                    // only the bars move: redrawing the pill and its glow 60×/s was wasted work
+                    addUpdateListener { secondaryPhase = it.animatedValue as Float; bubbleView.invalidate() }
                     start()
                 }
             } else if (secondaryAnim?.isStarted != true) {
@@ -285,20 +288,35 @@ class IslandView(context: Context) : FrameLayout(context) {
                     val top = cy - h / 2f
                     val paint = if (i == 2) secondaryBarPaint else secondaryIconPaint
                     paint.alpha = if (i == 2) 230 else 210
-                    val rr = RectF(x, top, x + barW, top + h)
-                    canvas.drawRoundRect(rr, barW / 2f, barW / 2f, paint)
+                    bubbleBarRect.set(x, top, x + barW, top + h)
+                    canvas.drawRoundRect(bubbleBarRect, barW / 2f, barW / 2f, paint)
                     x += barW + gap
                 }
             }
-            SecondaryKind.TIMER -> { secondaryIconPaint.alpha = 230; val s = dp(6f).toFloat(); val p = android.graphics.Path(); p.moveTo(cx-s,cy-s);p.lineTo(cx+s,cy-s);p.lineTo(cx,cy);p.close(); canvas.drawPath(p,secondaryIconPaint); val p2=android.graphics.Path(); p2.moveTo(cx-s,cy+s);p2.lineTo(cx+s,cy+s);p2.lineTo(cx,cy);p2.close(); canvas.drawPath(p2,secondaryIconPaint) }
-            SecondaryKind.CHARGING -> { secondaryAccentPaint.color = green; secondaryAccentPaint.alpha=230; val s=dp(7f).toFloat(); val p=android.graphics.Path(); p.moveTo(cx+s*0.1f,cy-s);p.lineTo(cx-s*0.4f,cy+s*0.1f);p.lineTo(cx,cy+s*0.1f);p.lineTo(cx-s*0.1f,cy+s);p.lineTo(cx+s*0.4f,cy-s*0.1f);p.lineTo(cx,cy-s*0.1f);p.close(); canvas.drawPath(p,secondaryAccentPaint) }
-            SecondaryKind.HOTSPOT -> { secondaryAccentPaint.color=green; secondaryAccentPaint.alpha=230; canvas.drawCircle(cx, cy + dp(3f).toFloat(), dp(1.8f).toFloat(), secondaryAccentPaint); val sp=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE;strokeWidth=dp(1.6f).toFloat();color=green;alpha=220}; val d5=dp(5f).toFloat(); val d2=dp(2f).toFloat(); val d8=dp(8f).toFloat(); val d11=dp(11f).toFloat(); canvas.drawArc(RectF(cx-d5,cy-d2,cx+d5,cy+d8),200f,140f,false,sp); canvas.drawArc(RectF(cx-d8,cy-d5,cx+d8,cy+d11),200f,140f,false,sp) }
-            SecondaryKind.CALL -> { secondaryAccentPaint.color=green; secondaryAccentPaint.alpha=230; canvas.drawCircle(cx,cy,dp(5.5f).toFloat(),secondaryAccentPaint) }
-            SecondaryKind.NAV -> { secondaryIconPaint.alpha=230; val p=android.graphics.Path(); val d7=dp(7f).toFloat(); val d5n=dp(5f).toFloat(); val d6n=dp(6f).toFloat(); val d3n=dp(3f).toFloat(); p.moveTo(cx,cy-d7);p.lineTo(cx+d5n,cy+d6n);p.lineTo(cx,cy+d3n);p.lineTo(cx-d5n,cy+d6n);p.close(); canvas.drawPath(p,secondaryIconPaint) }
-            SecondaryKind.STATUS -> { secondaryIconPaint.alpha=230; canvas.drawCircle(cx,cy,dp(4.5f).toFloat(),secondaryIconPaint) }
             SecondaryKind.NONE -> {}
+            // The same glyph and colour the event has as a full pill, so the
+            // bubble reads as "your timer / call / route" at a glance.
+            else -> bubbleGlyphs[secondaryKind]?.let { icon ->
+                val half = (secondaryRect.height() * 0.28f).roundToInt()
+                icon.setBounds(cx.roundToInt() - half, cy.roundToInt() - half, cx.roundToInt() + half, cy.roundToInt() + half)
+                icon.draw(canvas)
+            }
         }
         canvas.restoreToCount(layer)
+    }
+
+    /** Tinted once; drawn every frame the bubble is on screen. */
+    private val bubbleGlyphs: Map<SecondaryKind, Drawable> by lazy {
+        mapOf(
+            SecondaryKind.TIMER to (R.drawable.ic_timer to 0xFFFF9F0A.toInt()),
+            SecondaryKind.CALL to (R.drawable.ic_phone to green),
+            SecondaryKind.NAV to (R.drawable.ic_nav to green),
+            SecondaryKind.CHARGING to (R.drawable.ic_bolt to green),
+            SecondaryKind.HOTSPOT to (R.drawable.ic_hotspot to green),
+            SecondaryKind.STATUS to (R.drawable.ic_message to blue),
+        ).mapNotNull { (kind, spec) ->
+            context.getDrawable(spec.first)?.mutate()?.apply { setTint(spec.second) }?.let { kind to it }
+        }.toMap()
     }
 
     /** Soft coloured halo around the companion bubble, drawn by glowView (blurred). */
@@ -307,10 +325,10 @@ class IslandView(context: Context) : FrameLayout(context) {
         val p = secondaryPresence.coerceIn(0f, 1f)
         if (p <= 0.02f) return
         val sr2 = secondaryRect.height() / 2f
-        val g2 = RectF(secondaryRect)
-        g2.inset(-dp(2).toFloat(), -dp(2).toFloat())
+        bubbleHaloRect.set(secondaryRect)
+        bubbleHaloRect.inset(-dp(2).toFloat(), -dp(2).toFloat())
         glowPaint.alpha = (a * 120 * p).roundToInt().coerceIn(0, 255)
-        canvas.drawRoundRect(g2, sr2 + dp(2), sr2 + dp(2), glowPaint)
+        canvas.drawRoundRect(bubbleHaloRect, sr2 + dp(2), sr2 + dp(2), glowPaint)
     }
 
     /** The black pill. It clips the content to its rounded shape. */
@@ -1018,9 +1036,6 @@ class IslandView(context: Context) : FrameLayout(context) {
             }
             setGlow(green)
         }
-        if (wasFace) {
-            rect.height() // already sized; just keep the morph target
-        }
         morph(w, h, dp(26).toFloat(), faceLayer)
     }
 
@@ -1161,14 +1176,16 @@ class IslandView(context: Context) : FrameLayout(context) {
      * card with buttons a taller one.
      */
     fun showNotification(n: NotifEvent, expanded: Boolean, actions: List<Action>, controls: Boolean = false) {
-        val replacing = mode == Mode.NOTIFICATION && currentLayer === notifLayer && notifKey != n.key
+        val onScreen = mode == Mode.NOTIFICATION && currentLayer === notifLayer
+        val replacing = onScreen && notifKey != n.key
+        // Tap / long-press reshapes the card already on screen: a haptic tick marks it.
+        // Checked before mode/key change, or every new card counted as "the same card".
+        val reshaped = onScreen && notifKey == n.key && (notifExpanded != expanded || notifControls != controls)
         mode = Mode.NOTIFICATION
         notifKey = n.key
         val clear = cameraClearance()
         val w = expandedWidth()
         notifLayer.setPadding(dp(16), clear, dp(18), dp(if (expanded) 16 else 14))
-        // tap/long-press reshapes the same card: a quick spring nudge marks it
-        val reshaped = mode == Mode.NOTIFICATION && notifKey == n.key && (notifExpanded != expanded || notifControls != controls)
         notifExpanded = expanded
         notifControls = controls
         compactBars.playing = false

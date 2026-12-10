@@ -64,7 +64,6 @@ adb install -r Island.apk
 Needs the Android SDK and JDK 17 or newer.
 
 ```sh
-git clone https://github.com/Htnameh50959/IslandApp.git
 cd IslandApp
 ./gradlew assembleRelease
 adb install -r app/build/outputs/apk/release/app-release.apk
