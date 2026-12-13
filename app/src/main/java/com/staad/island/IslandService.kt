@@ -34,7 +34,6 @@ import android.view.Display
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -311,6 +310,18 @@ class IslandService : AccessibilityService(),
     }
 
     /** Earbuds, silent / vibrate, Do Not Disturb. */
+    /** Volume changes (keys, sliders, headset buttons): no key filtering needed. */
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (isInitialStickyBroadcast) return
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (stream != AudioManager.STREAM_MUSIC) return
+            handler.removeCallbacks(showVolumeRunnable)
+            handler.post(showVolumeRunnable)
+        }
+    }
+    private val showVolumeRunnable = Runnable { showVolume() }
+
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // Each wake is a good moment to check notifications still reach the island.
@@ -448,6 +459,13 @@ class IslandService : AccessibilityService(),
             registerReceiver(statusReceiver, statusFilter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(statusReceiver, statusFilter)
+        }
+        // A protected system broadcast, so NOT_EXPORTED would never receive it.
+        val volumeFilter = IntentFilter(ACTION_VOLUME_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(volumeReceiver, volumeFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(volumeReceiver, volumeFilter)
         }
         receiverRegistered = true
         // The moment the lock screen opens (face matched), not when the system gets round to
@@ -976,6 +994,7 @@ class IslandService : AccessibilityService(),
         if (receiverRegistered) {
             runCatching { unregisterReceiver(powerReceiver) }
             runCatching { unregisterReceiver(statusReceiver) }
+            runCatching { unregisterReceiver(volumeReceiver) }
             if (Build.VERSION.SDK_INT >= 33) runCatching {
                 getSystemService(KeyguardManager::class.java)?.removeKeyguardLockedStateListener(keyguardListener)
             }
@@ -2052,20 +2071,12 @@ class IslandService : AccessibilityService(),
     }
 
     /**
-     * Volume keys: draw the level as a pill.
+     * Media volume changed: draw the level as a pill.
      *
-     * The key is never swallowed — the phone's own volume change still happens;
-     * the island just reflects it. Needs canRequestFilterKeyEvents (config xml).
+     * Driven by the system's volume broadcast (volumeReceiver), not by filtering
+     * key events: key filtering is a keylogger capability, and banking / UPI
+     * apps treat any accessibility service that has it as a risk.
      */
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)
-        ) {
-            handler.postDelayed({ showVolume() }, 60)
-        }
-        return super.onKeyEvent(event)
-    }
 
     private fun showVolume() {
         if (!IslandConfig.load(this).volumePill) return
@@ -2181,6 +2192,9 @@ class IslandService : AccessibilityService(),
     private companion object {
         // not in the public SDK, but sent by Android when a headset reports its battery
         const val DEBUG_COPY = false
+        /** AudioManager.VOLUME_CHANGED_ACTION / EXTRA_VOLUME_STREAM_TYPE (hidden in the SDK). */
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         /** Off-screen spot for the touch window when the island shouldn't take touches. */
         const val PARKED = -200
         const val PREF_FACE_STAYS = "face_unlock_stays_on_lockscreen"
