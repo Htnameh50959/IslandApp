@@ -73,6 +73,8 @@ class IslandService : AccessibilityService(),
     private var touchPad: View? = null
     private var touchParams: WindowManager.LayoutParams? = null
     private var touchArea: Rect? = null
+    /** True while the two overlay windows are added to the WindowManager. */
+    private var windowsAttached = false
     private val handler = Handler(Looper.getMainLooper())
     private var cfg = IslandConfig.DEFAULT
 
@@ -435,6 +437,10 @@ class IslandService : AccessibilityService(),
         applyPosition(update = false)
         windowManager.addView(view, lp)
         windowManager.addView(pad, tlp)
+        windowsAttached = true
+        // Know the app in front from the start (the service may come up over a
+        // payment app), rather than waiting for the next app switch.
+        handler.post { refreshForeground() }
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -512,6 +518,9 @@ class IslandService : AccessibilityService(),
         trackForeground(e)
         if (cfg.faceId) trackBouncer(e)
         if (!cfg.copySuggestions) return
+        // Never look at what happens inside a bank or UPI app: no selections,
+        // clicks or toasts from it, and no clipboard read while it is open.
+        if (isPaymentApp(foregroundPkg) || isPaymentApp(e.packageName?.toString())) return
         when (e.eventType) {
             AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
                 val text = e.text?.firstOrNull()?.toString() ?: return
@@ -713,15 +722,55 @@ class IslandService : AccessibilityService(),
     }.getOrDefault(false)
 
     private fun trackForeground(e: AccessibilityEvent) {
-        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = e.packageName?.toString() ?: return
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> setForeground(e.packageName?.toString())
+            // An app brought back from the background, or the home screen after
+            // Home, often sends no window-state event at all: only the window list
+            // changes. Without this the overlay stays away after a payment app.
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                val relevant = AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
+                    AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or
+                    AccessibilityEvent.WINDOWS_CHANGE_ADDED or
+                    AccessibilityEvent.WINDOWS_CHANGE_REMOVED
+                if (e.windowChanges and relevant != 0) refreshForeground()
+            }
+        }
+    }
+
+    /** Read the app in front from the window list and act on it. */
+    private fun refreshForeground() {
+        val app = runCatching {
+            windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
+            }
+        }.getOrNull() ?: return
+        // A window whose content we cannot read tells us nothing: keep the state.
+        val pkg = runCatching { app.root?.packageName?.toString() }.getOrNull() ?: return
+        setForeground(pkg)
+    }
+
+    /**
+     * While the overlay is away for a hidden or payment app, look again every
+     * second, so one missed window event cannot keep the island off for good.
+     */
+    private val foregroundRecheck = object : Runnable {
+        override fun run() {
+            if (windowsAttached || island == null) return
+            refreshForeground()
+            if (!windowsAttached) handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun setForeground(pkg: String?) {
+        pkg ?: return
         if (pkg == "com.android.systemui" || pkg == packageName || "inputmethod" in pkg || "keyboard" in pkg) return
         if (pkg == foregroundPkg) return
-        val wasHidden = foregroundPkg in cfg.hiddenApps
+        val wasHidden = foregroundPkg in cfg.hiddenApps || isPaymentApp(foregroundPkg)
         foregroundPkg = pkg
-        // A hidden app becoming visible (or vice versa) must redraw even when no
-        // media is playing, otherwise the island stays hidden or stays out.
-        if (wasHidden != (pkg in cfg.hiddenApps) || cfg.hideImmersive || media?.isVideo == true) render()
+        val nowHidden = pkg in cfg.hiddenApps || isPaymentApp(pkg)
+        // A hidden or payment app coming up (or going away) must redraw even when
+        // no media is playing, so the overlay windows leave or come back at once.
+        if (wasHidden != nowHidden || cfg.hideImmersive || media?.isVideo == true) render()
     }
 
     // TEMP: what the phone reports around copying (labels and lengths only, never the text)
@@ -763,6 +812,8 @@ class IslandService : AccessibilityService(),
         // a read already under way covers both.
         val now = SystemClock.uptimeMillis()
         if (grabView != null || now - lastGrabAt < 600) return
+        // No focus-taking window over a payment app: it would count as an overlay.
+        if (isPaymentApp(foregroundPkg)) return
         lastGrabAt = now
         val w = wm ?: return
         grabFallback = fallback
@@ -1011,6 +1062,7 @@ class IslandService : AccessibilityService(),
         grabView = null
         island = null
         touchPad = null
+        windowsAttached = false
     }
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
@@ -1558,11 +1610,34 @@ class IslandService : AccessibilityService(),
             }
     }
 
+    /**
+     * Banks and UPI apps block themselves when another app draws over them.
+     * Their package names are matched here so the overlay can step out of the way.
+     */
+    private fun isPaymentApp(pkg: String?): Boolean {
+        if (pkg.isNullOrEmpty()) return false
+        val p = pkg.lowercase()
+        // Dotted entries match anywhere; short words only at the start of a
+        // package segment, so "axis" catches com.axis.mobile but not a taxi app.
+        val segments = p.split('.')
+        return PAYMENT_APPS.any { t ->
+            if ('.' in t) p.contains(t) else segments.any { it.startsWith(t) }
+        }
+    }
+
     private fun updateVisibility() {
         val v = island ?: return
         val lp = params ?: return
+        // Banks and payment apps refuse to run while another app has a window on
+        // top of them, and an off-screen window still counts. Over a hidden app
+        // or a payment app, take the overlay windows away completely.
+        if (foregroundPkg in cfg.hiddenApps || isPaymentApp(foregroundPkg)) {
+            detachWindows()
+            return
+        }
+        if (!windowsAttached) attachWindows()
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val blocked = foregroundPkg in cfg.hiddenApps || (cfg.hideImmersive && isImmersive() && !faceScanActive)
+        val blocked = cfg.hideImmersive && isImmersive() && !faceScanActive
         val visible = cfg.enabled && !blocked && !(landscape && cfg.hideLandscape)
         // Never set the view GONE: that destroys the window's surface, and the
         // next appearance (a face scan, a volume press) then shows up late and
@@ -1581,6 +1656,47 @@ class IslandService : AccessibilityService(),
             }
             onTouchArea(null)
         }
+    }
+
+    /** Add the overlay windows back after a hidden or payment app is gone. */
+    private fun attachWindows() {
+        if (windowsAttached) return
+        val w = wm ?: return
+        val v = island ?: return
+        val lp = params ?: return
+        val pad = touchPad ?: return
+        val tp = touchParams ?: return
+        applyPosition(update = false)
+        // Start parked off-screen: the next lines of updateVisibility decide
+        // whether the island may show.
+        lp.y = -lp.height - 200
+        windowParked = true
+        if (runCatching { w.addView(v, lp) }.isFailure) return
+        if (runCatching { w.addView(pad, tp) }.isFailure) {
+            runCatching { w.removeView(v) }
+            return
+        }
+        windowsAttached = true
+    }
+
+    /** Remove the overlay windows so no window of ours sits over the app. */
+    private fun detachWindows() {
+        if (!windowsAttached) return
+        val w = wm ?: return
+        val v = island ?: return
+        val pad = touchPad ?: return
+        runCatching { w.removeView(pad) }
+        runCatching { w.removeView(v) }
+        // The 1x1 clipboard window too, without reporting a copy.
+        handler.removeCallbacks(endGrab)
+        grabView?.let { g -> runCatching { w.removeView(g) } }
+        grabView = null
+        grabFallback = null
+        windowsAttached = false
+        windowParked = true
+        touchArea = null
+        handler.removeCallbacks(foregroundRecheck)
+        handler.postDelayed(foregroundRecheck, 1000)
     }
 
     private var windowParked = false
@@ -2199,6 +2315,14 @@ class IslandService : AccessibilityService(),
         const val PARKED = -200
         const val PREF_FACE_STAYS = "face_unlock_stays_on_lockscreen"
         val BOUNCER_CLASS = Regex("(?i)(pin|password|pattern|bouncer|numpad|passcode)")
+        /** Package-name parts of UPI, banking and wallet apps: no overlay over them. */
+        val PAYMENT_APPS = listOf(
+            "phonepe", "paytm", "paisa.user", "npci.upiapp", "bhim", "razorpay",
+            "mobikwik", "freecharge", "payzapp", "bharatpe", "dreamplug", "yono",
+            "bank", "upi", "wallet", "sbi", "hdfc", "icici", "axis", "kotak",
+            "idfc", "indusind", "yes.bank", "pnb", "boi", "unionbank", "federalbank",
+            "com.msf.kbank",
+        )
         /** An opened card stays this long while you read it. */
         const val EXPANDED_HOLD_MS = 9000L
         /** How long a call / timer pill survives its notification being cancelled. */
