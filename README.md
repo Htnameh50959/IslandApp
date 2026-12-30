@@ -4,6 +4,23 @@ A living pill around your phone's front camera. Music, calls, timers, earbuds, h
 
 Works on Android 9 and newer. Tested on a vivo Y200 (Android 15).
 
+## Setup
+
+| | Phone | Linux and Windows |
+|---|---|---|
+| Needs | Android 9 or newer | a separate app: [Custom Island](https://github.com/Htnameh50959/CustomIsland-for-laptop) |
+| Download | [Island-v1.0.0.apk](https://github.com/Htnameh50959/IslandApp/releases/download/android-v1.0.0/Island-v1.0.0.apk) | |
+
+1. Open the download link on your phone, open the file and allow installing from your browser when Android asks.
+2. Android 13 and newer: open **Settings → Apps → Island → ⋮ → Allow restricted settings**.
+3. Open **Island** and go through its three steps: Accessibility, notification access and Nearby devices. [What each one is for](#set-it-up)
+4. On vivo, Xiaomi, Oppo and similar phones, allow background activity for Island in **Settings → Battery**, or the phone closes it.
+
+* **Update:** install a newer APK over the old one. Your settings stay. If the island is gone afterwards, turn Accessibility on again in the app.
+* **Remove:** uninstall **Island** like any app.
+
+**From a computer** (Linux or Windows, with `adb` and USB debugging on): `adb install -r Island-v1.0.0.apk`
+
 ## What it does
 
 | Feature | What it does |
